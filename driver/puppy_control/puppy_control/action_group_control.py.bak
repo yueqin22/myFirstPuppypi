@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+# Action group runner for Puppy Pi / Hiwonder robots.
+# Tries to use the vendor ActionGroupControl module to play *.d6a / *.d6ac files
+# placed under the ActionGroups/ directory. Falls back to the old JSON stub if
+# the vendor module is unavailable.
+
+import json
+import os
+import threading
+import time
+from typing import Optional, Tuple
+
+try:
+    import hiwonder.ActionGroupControl as AGC  # type: ignore
+    _HAS_AGC = True
+except Exception as exc:  # pragma: no cover
+    print(f"[action_group_control] hiwonder.ActionGroupControl not available: {exc}")
+    _HAS_AGC = False
+    AGC = None  # type: ignore
+
+# Global variable to store loaded action groups (JSON fallback)
+action_groups = {}
+
+# Candidate search paths for action groups
+_ACTION_PATHS = [
+    os.path.join(os.path.dirname(__file__), "..", "ActionGroups"),
+    os.path.join(os.path.dirname(__file__), "..", "action_groups"),
+    os.path.join(os.path.dirname(__file__), "..", "..", "puppy_control", "ActionGroups"),
+    os.path.join(os.path.dirname(__file__), "..", "..", "..", "driver", "puppy_control", "ActionGroups"),
+    "/home/ubuntu/ros2_ws/src/driver/puppy_control/ActionGroups",
+    "/home/ubuntu/ActionGroups",
+]
+
+# Candidate JSON paths for legacy stub
+_JSON_PATHS = [
+    os.path.join(os.path.dirname(__file__), "..", "action_groups.json"),
+    os.path.join(os.path.dirname(__file__), "..", "..", "puppy_control", "action_groups.json"),
+    os.path.join(os.path.dirname(__file__), "..", "..", "..", "driver", "puppy_control", "action_groups.json"),
+    "/home/ubuntu/ros2_ws/src/driver/puppy_control/action_groups.json",
+    "./action_groups.json",
+]
+
+
+def _resolve_action_file(name: str) -> Optional[str]:
+    """Return absolute path to action file (.d6a/.d6ac) if it exists."""
+    candidates = [name]
+    if not name.lower().endswith((".d6a", ".d6ac")):
+        candidates.append(f"{name}.d6a")
+        candidates.append(f"{name}.d6ac")
+    for base in _ACTION_PATHS:
+        for cand in candidates:
+            path = os.path.join(base, cand)
+            if os.path.exists(path):
+                return os.path.abspath(path)
+    return None
+
+
+def load_action_groups():
+    """Load JSON action groups for the fallback path."""
+    global action_groups
+    for path in _JSON_PATHS:
+        if os.path.exists(path):
+            try:
+                with open(path, "r") as f:
+                    action_groups = json.load(f)
+                print(f"[action_group_control] Loaded JSON action groups from {path}")
+                return True
+            except Exception as e:  # pragma: no cover
+                print(f"[action_group_control] Failed to load JSON from {path}: {e}")
+    print("[action_group_control] Warning: No JSON action_groups file found, using empty dictionary")
+    return False
+
+
+def _run_with_agc(action_path: str, wait: bool) -> bool:
+    """Run action using vendor AGC if available."""
+    if not _HAS_AGC:
+        return False
+
+    # Try to tell AGC where the actions live if it exposes a setter.
+    action_dir = os.path.dirname(action_path)
+    try:
+        if hasattr(AGC, "setActionGroupPath"):
+            AGC.setActionGroupPath(action_dir)
+        elif hasattr(AGC, "initActionGroup"):
+            AGC.initActionGroup(action_dir)
+    except Exception as exc:  # pragma: no cover
+        print(f"[action_group_control] Failed to init AGC path: {exc}")
+
+    # AGC typically runs by name (without suffix) and looks in its configured path.
+    action_name = os.path.splitext(os.path.basename(action_path))[0]
+
+    def _run():
+        try:
+            AGC.runActionGroup(action_name)
+        except Exception as exc:  # pragma: no cover
+            print(f"[action_group_control] AGC runActionGroup error: {exc}")
+
+    if wait:
+        _run()
+    else:
+        threading.Thread(target=_run, daemon=True).start()
+    return True
+
+
+def runActionGroup(name: str, wait: bool = False) -> bool:
+    """
+    Run an action group by name.
+    Priority:
+      1) Use hiwonder.ActionGroupControl with .d6a/.d6ac files in ActionGroups/.
+      2) Fallback to JSON stub (prints only).
+    """
+    # 1) Try AGC with binary action files
+    action_path = _resolve_action_file(name)
+    if action_path:
+        print(f"[action_group_control] Running action file: {action_path} (wait={wait})")
+        if _run_with_agc(action_path, wait):
+            return True
+        else:
+            print("[action_group_control] AGC unavailable, falling back to JSON stub")
+    else:
+        print(f"[action_group_control] Action file not found for '{name}', falling back to JSON stub")
+
+    # 2) JSON fallback (no real motion; keeps API compatible)
+    global action_groups
+    if not action_groups:
+        load_action_groups()
+
+    if name in action_groups:
+        action = action_groups[name]
+        print(f"[action_group_control] (stub) Running action group: {name}")
+        print(f"[action_group_control] Description: {action.get('description', 'No description')}")
+        duration = action.get("duration", 1000)
+        print(f"[action_group_control] Duration: {duration}ms")
+        if wait:
+            time.sleep(duration / 1000.0)
+        return True
+
+    print(f"[action_group_control] Error: Action group '{name}' not found (file or JSON)")
+    return False
+
+
+def stopActionGroup() -> bool:
+    """Stop current action group if AGC supports it."""
+    if _HAS_AGC and hasattr(AGC, "stopActionGroup"):
+        try:
+            AGC.stopActionGroup()
+            print("[action_group_control] Stopped action group via AGC")
+            return True
+        except Exception as exc:  # pragma: no cover
+            print(f"[action_group_control] stopActionGroup error: {exc}")
+    print("[action_group_control] stopActionGroup called (stub)")
+    return True
+
+
+# Preload JSON to keep previous behaviour if AGC is absent.
+load_action_groups()

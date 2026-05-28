@@ -1,0 +1,37 @@
+{
+    "stand_high": {
+        "description": "Stand high pose",
+        "duration": 1000,
+        "servo_positions": []
+    },
+    "wag": {
+        "description": "Wag tail",
+        "duration": 500,
+        "servo_positions": []
+    },
+    "shake_head": {
+        "description": "Shake head",
+        "duration": 800,
+        "servo_positions": []
+    },
+    "lie_down": {
+        "description": "Lie down",
+        "duration": 1500,
+        "servo_positions": []
+    },
+    "stand": {
+        "description": "Stand normal",
+        "duration": 1000,
+        "servo_positions": []
+    },
+    "backward": {
+        "description": "Move backward",
+        "duration": 1200,
+        "servo_positions": []
+    },
+    "turn_left": {
+        "description": "Turn left",
+        "duration": 1000,
+        "servo_positions": []
+    }
+}
